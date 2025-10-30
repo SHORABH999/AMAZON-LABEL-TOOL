@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Amazon Label Annotator (SKU+Qty) — Offline</title>
+  <style>
+    body{font-family:Inter,system-ui,Segoe UI,Roboto,Arial;margin:18px;background:#f7fafc;color:#0f172a}
+    .box{max-width:980px;margin:0 auto;background:white;padding:18px;border-radius:10px;box-shadow:0 6px 24px rgba(2,6,23,0.06)}
+    h1{font-size:20px;margin:0 0 12px}
+    .row{display:flex;gap:12px;align-items:center;margin-bottom:12px}
+    input[type=file]{padding:6px}
+    button{background:#0ea5e9;border:none;color:white;padding:10px 14px;border-radius:8px;cursor:pointer}
+    button.secondary{background:#6b7280}
+    .small{font-size:13px;color:#374151}
+    .status{margin-top:10px;padding:10px;background:#eef2ff;border-radius:8px;color:#0f172a}
+    .results{margin-top:14px}
+    .line{padding:8px;border-bottom:1px solid #eef2ff}
+    a.download{display:inline-block;margin-top:8px}
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>Amazon Label Annotator — SKU & Qty onto Labels</h1>
+    <div class="small">Upload 1 or more multi-page PDFs (invoice + label pairs). Tool extracts SKU & Qty from invoice pages, pastes them onto the following label page, removes invoices, and returns a merged PDF with annotated labels only.</div>
+    <div class="row" style="margin-top:12px">
+      <input id="files" type="file" accept="application/pdf" multiple />
+      <button id="processBtn">Process</button>
+      <button id="resetBtn" class="secondary">Reset</button>
+    </div>
+    <div id="status" class="status">Status: idle</div>
+    <div id="results" class="results"></div>
+  </div>
+  <script src="https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.338/build/pdf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+  <script>
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.338/build/pdf.worker.min.js';
+    const filesInput=document.getElementById('files'),processBtn=document.getElementById('processBtn'),resetBtn=document.getElementById('resetBtn'),statusEl=document.getElementById('status'),resultsEl=document.getElementById('results');
+    function setStatus(t){statusEl.textContent='Status: '+t;console.log(t)}
+    async function extractText(pdf,p){const pg=await pdf.getPage(p+1);const tc=await pg.getTextContent();const it=tc.items.map(i=>i.str);return it.join(' ').replace(/\s+/g,' ')}
+    function findSkuQty(txt){const arr=[];const r=/([A-Za-z0-9\-\(\)\s]{5,})\s*\|?\s*Qty\s*[-:\s]*([0-9]+)/ig;let m;while((m=r.exec(txt))!==null)arr.push({sku:m[1].trim(),qty:m[2]});return arr}
+    processBtn.onclick=async()=>{const f=filesInput.files;if(!f.length)return setStatus('Please select PDF files');setStatus('Processing...');const bufs=await Promise.all([...f].map(x=>x.arrayBuffer()));const merged=await PDFLib.PDFDocument.create();const txts=[];for(const b of bufs){const doc=await pdfjsLib.getDocument({data:b}).promise;for(let i=0;i<doc.numPages;i++){txts.push(await extractText(doc,i))}const d2=await PDFLib.PDFDocument.load(b);const cp=await merged.copyPages(d2,d2.getPageIndices());cp.forEach(p=>merged.addPage(p))}
+    const pairs=[];for(let i=0;i<txts.length;i++){if(txts[i].toLowerCase().includes('invoice')){const p=findSkuQty(txts[i]);if(p.length)pairs.push({page:i+1,text:p.map(x=>x.sku+' | Qty - '+x.qty).join(' || ')})}}
+    const out=await PDFLib.PDFDocument.create();const src=await PDFLib.PDFDocument.load(await merged.save());const helv=await out.embedFont(PDFLib.StandardFonts.HelveticaBold);
+    for(let i=0;i<src.getPageCount();i++){if(txts[i].toLowerCase().includes('invoice'))continue;const [pg]=await out.copyPages(src,[i]);out.addPage(pg);const a=pairs.find(x=>x.page===i);if(a){const y=pg.getHeight()-200;pg.drawText(a.text,{x:50,y,font:helv,size:12})}}
+    const bytes=await out.save();const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));link.download='processed_labels.pdf';link.textContent='Download processed_labels.pdf';resultsEl.innerHTML='';resultsEl.appendChild(link);setStatus('Done! Ready to download.')};
+    resetBtn.onclick=()=>{filesInput.value='';resultsEl.innerHTML='';setStatus('idle')};
+  </script>
+</body>
+</html>
